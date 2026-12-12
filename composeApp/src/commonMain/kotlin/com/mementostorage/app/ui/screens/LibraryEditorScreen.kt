@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.mementostorage.app.di.AppContainer
 import com.mementostorage.app.domain.model.FieldType
 import com.mementostorage.app.domain.model.LibraryField
+import com.mementostorage.app.ui.components.PlatformBackHandler
 import com.mementostorage.app.ui.components.ConfirmDeleteDialog
 import com.mementostorage.app.util.IdGenerator
 import kotlinx.coroutines.launch
@@ -114,17 +115,20 @@ fun LibraryEditorScreen(
         }
     }
 
+    fun saveAndGoBack() {
+        scope.launch {
+            saveIfValid()
+            onDone()
+        }
+    }
+    PlatformBackHandler(onBack = ::saveAndGoBack)
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (libraryId == null) "新しいライブラリ" else "ライブラリを編集") },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            saveIfValid()
-                            onDone()
-                        }
-                    }) {
+                    IconButton(onClick = ::saveAndGoBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "保存して戻る")
                     }
                 },

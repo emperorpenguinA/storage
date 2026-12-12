@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.mementostorage.app.di.AppContainer
 import com.mementostorage.app.domain.model.EntryAttachment
 import com.mementostorage.app.domain.model.Library
+import com.mementostorage.app.ui.components.PlatformBackHandler
 import com.mementostorage.app.ui.components.ConfirmDeleteDialog
 import com.mementostorage.app.ui.components.DynamicFieldInput
 import kotlinx.coroutines.launch
@@ -72,17 +73,20 @@ fun EntryEditorScreen(
         attachments = container.attachmentRepository.getAttachmentsForEntry(id)
     }
 
+    fun saveAndGoBack() {
+        scope.launch {
+            resolvedEntryId?.let { container.entryRepository.updateEntry(it, values) }
+            onDone()
+        }
+    }
+    PlatformBackHandler(onBack = ::saveAndGoBack)
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (entryId == null) "新しいレコード" else "レコードを編集") },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            resolvedEntryId?.let { container.entryRepository.updateEntry(it, values) }
-                            onDone()
-                        }
-                    }) {
+                    IconButton(onClick = ::saveAndGoBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "保存して戻る")
                     }
                 },
