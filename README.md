@@ -60,7 +60,7 @@ storage/
         ├── androidMain … MainActivity、AndroidManifest.xml、
         │                 Google Authorization API を使った GoogleAuthClient 実装
         └── wasmJsMain  … main()/index.html、kotlinx-browser を使ったブラウザ版
-                          Google OAuth (PKCE) 実装、ファイル選択(FileReader)実装
+                          Google Identity Services を使ったログイン実装、ファイル選択(FileReader)実装
 ```
 
 主なライブラリ・バージョン:
@@ -248,43 +248,45 @@ Android はシステムの写真ピッカー（`ActivityResultContracts.GetConte
      パッケージ名と署名から自動的にこの設定を参照するため、**コード側に貼り付けるクライアント ID はありません**
 4. **Web アプリケーション用 OAuth クライアント ID を作成する**
    - アプリケーションの種類: 「ウェブ アプリケーション」
-   - 「承認済みのリダイレクト URI」に、Web アプリを配信する URL を追加
-     （開発中は `./gradlew :composeApp:wasmJsBrowserDevelopmentRun` が使うローカルサーバーの URL。
-     本番配信する場合はそのドメインの URL も追加）
-   - 発行された「クライアント ID」（`xxxxx.apps.googleusercontent.com` の形式）と
-     「クライアント シークレット」の両方を、**コードには直接書かず**、プロジェクトルートの
-     `local.properties`（Android Studio が自動生成する、Git 管理対象外のファイル）に
-     以下の2行を追記する
+   - 「承認済みの JavaScript 生成元」に、Web アプリを開く URL のオリジンを追加
+     （開発中は `http://localhost:8080`、GitHub Pages で公開する場合は
+     `https://emperorpenguina.github.io`）。「承認済みのリダイレクト URI」は不要です
+   - 発行された「クライアント ID」（`xxxxx.apps.googleusercontent.com` の形式）を、
+     プロジェクトルートの `local.properties`（Git 管理対象外）に追記する
      ```properties
      google.web.client.id=xxxxx.apps.googleusercontent.com
-     google.web.client.secret=xxxxx
      ```
-     ビルド時に `:composeApp:generateGoogleOAuthConfig` タスク（`composeApp/build.gradle.kts`）が
-     この2つの値を読み取って `GoogleOAuthConfig.kt` を自動生成するため、
-     コード側を直接編集する必要はありません。`local.properties` が無い・値が未設定の場合は
-     プレースホルダー文字列のまま生成され、ビルド自体は通ります（サインインだけ失敗します）。
-     - Google は「ウェブ アプリケーション」タイプのクライアントに対しては、PKCE を使っていても
-       トークン交換時にクライアント シークレットを要求します。このシークレットはビルドされた
-       wasmJs のバンドルにそのまま埋め込まれるため、厳密な意味での「秘密」にはなりません。
-       `drive.file` スコープとリダイレクト URI の許可リストによるアクセス制限が実質的な防御線に
-       なるので、このアプリは個人利用・限定公開を前提としてください
-     - **注意**: このリポジトリでは以前、クライアント シークレットが誤って
-       `GoogleOAuthConfig.kt` に直接コミットされ、Git の履歴に残ってしまいました。
-       過去のコミット履歴は書き換えていないため、その値は漏えい済みとみなし、
-       Google Cloud Console の「認証情報」画面から**必ずシークレットをリセット（再発行）**して、
-       新しい値だけを `local.properties` に設定してください
+     ビルド時に `:composeApp:generateGoogleOAuthConfig` タスクがこの値（または環境変数
+     `GOOGLE_WEB_CLIENT_ID`）から `GoogleOAuthConfig.kt` を自動生成します。
+     **クライアント シークレットは使いません。** 以前の版で `local.properties` に書いた
+     `google.web.client.secret` は不要になったので消して構いません
+   - **注意**: このリポジトリでは以前、クライアント シークレットが誤って Git の履歴に
+     コミットされました。現在は使っていませんが、念のため Google Cloud Console の
+     「認証情報」画面からシークレットをリセット（再発行）しておいてください
 
-Web 版は Google の JS SDK（Google Identity Services）を読み込まず、`window.location` による
-フルページリダイレクトだけで完結する **OAuth 2.0 Authorization Code + PKCE フロー**を自前実装しています
-（`composeApp/.../auth/GoogleAuthClient.wasmJs.kt`）。ブラウザの `localStorage` に一時的な
-PKCE verifier・アクセストークン・リフレッシュトークンを保存し、リダイレクトで戻ってきたページの
-`?code=...` を読み取ってトークンに交換します。PKCE の `code_challenge_method` は WebCrypto
-連携を避けるため `plain` を使っています（後述の拡張候補）。
+Web 版のログインは Google 公式の **Google Identity Services**（`index.html` で読み込む
+`accounts.google.com/gsi/client`）のトークン方式です（`composeApp/.../auth/GoogleAuthClient.wasmJs.kt`）。
+ポップアップでログインし、クライアント ID だけで動くため、公開するページにシークレットが
+含まれません。ブラウザだけで動くアプリには更新用のトークンが発行されないため、ログインは
+約1時間で切れます。切れると画面上部に「再接続」ボタンが出て、同期はそれまで一時停止します
+（押すとポップアップが一瞬開いてすぐ閉じ、元に戻ります）。
 
-なお、フルページリダイレクトを使う都合上、ログイン操作の前後でページ全体がリロードされて
-アプリの画面遷移の状態が一度失われます。ログインボタンを押した後は自動的に設定画面へ戻る
-ようにしてありますが（`GoogleAuthClient.resumedFromSignInRedirect` で判定）、通常のページ
-更新（F5 など）とは異なる特殊な遷移である点は把握しておいてください。
+### Web 版を GitHub Pages で公開する
+
+`main` に push するたびに `.github/workflows/deploy-web.yml` が Web 版をビルドして
+`https://emperorpenguina.github.io/storage/` に公開します。初回だけ次の設定が必要です。
+
+1. GitHub のリポジトリの **Settings → Pages → Build and deployment → Source** を
+   「GitHub Actions」にする
+2. **Settings → Secrets and variables → Actions → Variables** タブで、
+   `GOOGLE_WEB_CLIENT_ID` という名前の変数にクライアント ID を登録する
+   （クライアント ID は秘密情報ではないので Variables で問題ありません）
+3. 上の手順4の「承認済みの JavaScript 生成元」に `https://emperorpenguina.github.io` を追加する
+4. OAuth 同意画面が「テスト中」の場合は、使ってもらう人の Google アカウントを
+   「テストユーザー」に追加する（最大100人）
+
+設定後、**Actions** タブの「Deploy Web to GitHub Pages」から「Run workflow」で手動実行も
+できます。各ユーザーのデータは本人の Google Drive とブラウザ内にだけ保存されます。
 
 ## この環境で検証できたこと・できなかったこと
 
@@ -488,6 +490,16 @@ PKCE verifier・アクセストークン・リフレッシュトークンを保�
   コンパイル。Android 専用部分（`Bitmap` での JPEG 作成、端末内のサムネイル保存）は Android SDK
   が無いためコンパイル未確認です
 
+- Web 版を GitHub Pages で公開できるようにした。公開するページにクライアント シークレットが
+  含まれないよう、Web 版のログインを自前のリダイレクト方式（シークレット必須）から Google
+  Identity Services のポップアップ方式に置き換え、`main` への push でビルド・公開する GitHub
+  Actions のワークフローを追加。ログイン部分は、実際の `WasmJsGoogleAuthClient` を wasm に
+  ビルドし、Google のライブラリの代わりに同じ形の模擬オブジェクトを置いたヘッドレス Chromium で、
+  初回ログイン・再読み込み後のログイン維持・有効期限切れ・期限切れ後の再読み込み・再接続
+  （前回のアカウントが自動で指定されること）・ポップアップを閉じた場合・ライブラリが読み込めな
+  かった場合を確認しました。実際の Google アカウントでのログインと、GitHub Actions 上での
+  ビルド・公開はこの環境では確認できていません
+
 これらを経て、**Android Studio 上での実機ビルド（`./gradlew build` 相当）が成功することを確認済み**です。
 一方で、次の点はビルド成功の確認どまりで、実際の動作までは未確認です。
 
@@ -503,14 +515,13 @@ PKCE verifier・アクセストークン・リフレッシュトークンを保�
 - **自動同期の導入前に削除したデータ**: 削除の記録（`Tombstone`）はこの機能から記録を始めた
   ため、それ以前に片方の端末だけで削除し、もう片方や Drive にはまだ残っていたデータは、
   最初の同期で一度だけ復活することがあります（もう一度削除すれば以後は消えたままです）
-- **PKCE の強度**: Web 版 OAuth の `code_challenge_method` は `plain` を使用しています
-  （`S256` より弱い方式）
+- **Web 版のログイン有効期限**: ブラウザだけで動く構成のため、Web 版のログインは約1時間で
+  切れます。切れたら画面上部の「再接続」を押す必要があります
 - **検索**: レコード一覧の検索は全フィールドの値に対する部分一致のみで、絞り込み条件の
   組み合わせ（AND/OR）や日付範囲検索などはありません
 
 ## 今後の拡張候補
 
 - レコード一覧・編集画面へのソート/フィルタ強化、カテゴリ・タグ機能
-- Web 版 PKCE の `code_challenge_method` を `plain` から `S256` に強化（WebCrypto 連携が必要）
 - レコードのフィールド間参照（Memento の「ルックアップ」フィールドに相当する機能）
 - iOS ターゲットの追加（Kotlin Multiplatform の構成上、比較的小さい追加コストで対応可能）

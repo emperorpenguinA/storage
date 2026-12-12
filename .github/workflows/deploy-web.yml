@@ -1,0 +1,60 @@
+# Builds the Web (wasmJs) app and publishes it to GitHub Pages on every push to main.
+# Needs, once, in the repository settings:
+#   - Settings > Pages > Build and deployment > Source: "GitHub Actions"
+#   - Settings > Secrets and variables > Actions > Variables: GOOGLE_WEB_CLIENT_ID
+name: Deploy Web to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Check the OAuth client ID is configured
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          if [ -z "$GOOGLE_WEB_CLIENT_ID" ]; then
+            echo "::error::Set the GOOGLE_WEB_CLIENT_ID repository variable (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
+          fi
+
+      - name: Build the Web app
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+        run: ./gradlew :composeApp:wasmJsBrowserDistribution
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: composeApp/build/dist/wasmJs/productionExecutable
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
