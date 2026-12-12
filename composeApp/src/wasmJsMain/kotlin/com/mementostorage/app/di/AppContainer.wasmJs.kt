@@ -9,9 +9,13 @@ import com.mementostorage.app.data.repository.WasmJsAttachmentRepository
 import com.mementostorage.app.data.repository.WasmJsDriveSettingsRepository
 import com.mementostorage.app.data.repository.WasmJsEntryRepository
 import com.mementostorage.app.data.repository.WasmJsLibraryRepository
+import com.mementostorage.app.data.repository.WasmJsTombstoneRepository
 import com.mementostorage.app.drive.DriveApiClient
 import com.mementostorage.app.drive.SyncService
+import com.mementostorage.app.drive.ThumbnailEncoder
 import com.mementostorage.app.drive.createHttpClient
+import com.mementostorage.app.ui.components.THUMBNAIL_MAX_PX
+import com.mementostorage.app.ui.components.encodeThumbnailJpegOrNull
 
 @Composable
 actual fun rememberAppContainer(authClient: GoogleAuthClient): AppContainer {
@@ -21,6 +25,7 @@ actual fun rememberAppContainer(authClient: GoogleAuthClient): AppContainer {
         val entryRepository = WasmJsEntryRepository(store)
         val attachmentRepository = WasmJsAttachmentRepository(store)
         val driveSettingsRepository = WasmJsDriveSettingsRepository(store)
+        val tombstoneRepository = WasmJsTombstoneRepository(store)
         val attachmentFileStore = WasmJsAttachmentFileStore()
         val driveApiClient = DriveApiClient(createHttpClient(), authClient)
         val syncService = SyncService(
@@ -29,7 +34,9 @@ actual fun rememberAppContainer(authClient: GoogleAuthClient): AppContainer {
             libraryRepository = libraryRepository,
             entryRepository = entryRepository,
             attachmentRepository = attachmentRepository,
+            tombstoneRepository = tombstoneRepository,
             driveSettingsRepository = driveSettingsRepository,
+            thumbnailEncoder = ThumbnailEncoder { encodeThumbnailJpegOrNull(it, THUMBNAIL_MAX_PX) },
         )
         AppContainer(
             libraryRepository = libraryRepository,

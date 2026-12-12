@@ -11,3 +11,12 @@ import androidx.compose.ui.graphics.ImageBitmap
  * full-screen preview.
  */
 expect fun decodeImageBitmapOrNull(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap?
+
+/** Longest edge of the thumbnails uploaded next to each photo; enough for a list row or field preview. */
+const val THUMBNAIL_MAX_PX = 480
+
+/**
+ * Re-encodes a photo as a small JPEG whose longest edge is at most [maxDimensionPx], already
+ * upright (EXIF orientation applied), or null if it can't be decoded.
+ */
+expect fun encodeThumbnailJpegOrNull(bytes: ByteArray, maxDimensionPx: Int): ByteArray?

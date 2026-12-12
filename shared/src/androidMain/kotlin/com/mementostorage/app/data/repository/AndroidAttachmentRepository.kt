@@ -47,6 +47,7 @@ class AndroidAttachmentRepository(
             driveFileId = null,
             syncState = SyncState.PENDING.name,
             createdAt = nowEpochMillis(),
+            thumbnailDriveFileId = null,
         )
         database.attachmentQueries.selectAttachmentById(id).executeAsOne().toDomain()
     }
@@ -90,6 +91,7 @@ class AndroidAttachmentRepository(
                 driveFileId = attachment.driveFileId,
                 syncState = attachment.syncState.name,
                 createdAt = attachment.createdAt,
+                thumbnailDriveFileId = attachment.thumbnailDriveFileId,
             )
         }
     }
@@ -105,4 +107,5 @@ private fun AttachmentRow.toDomain(): EntryAttachment = EntryAttachment(
     driveFileId = driveFileId,
     syncState = SyncState.fromStorageName(syncState),
     createdAt = createdAt,
+    thumbnailDriveFileId = thumbnailDriveFileId,
 )

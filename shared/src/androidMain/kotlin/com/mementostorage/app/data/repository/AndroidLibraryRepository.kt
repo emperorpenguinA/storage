@@ -8,6 +8,7 @@ import com.mementostorage.app.db.Library as LibraryRow
 import com.mementostorage.app.domain.model.FieldType
 import com.mementostorage.app.domain.model.Library
 import com.mementostorage.app.domain.model.LibraryField
+import com.mementostorage.app.domain.model.TombstoneKind
 import com.mementostorage.app.domain.repository.LibraryRepository
 import com.mementostorage.app.util.IdGenerator
 import com.mementostorage.app.util.nowEpochMillis
@@ -109,7 +110,10 @@ class AndroidLibraryRepository(
 
     override suspend fun deleteLibrary(id: String) {
         withContext(ioDispatcher) {
-            database.libraryQueries.deleteLibraryById(id)
+            database.transaction {
+                database.libraryQueries.deleteLibraryById(id)
+                database.tombstoneQueries.upsertTombstone(TombstoneKind.LIBRARY.name, id, nowEpochMillis())
+            }
         }
     }
 

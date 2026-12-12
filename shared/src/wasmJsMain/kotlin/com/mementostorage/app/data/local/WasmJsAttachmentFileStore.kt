@@ -60,8 +60,22 @@ class WasmJsAttachmentFileStore : AttachmentFileStore {
         request.onerror = { dbDeferred.completeExceptionally(IllegalStateException("Failed to open IndexedDB")) }
     }
 
+    override suspend fun readBytes(localPath: String): ByteArray? = readKey(localPath)
+
+    override suspend fun readThumbnail(attachmentId: String): ByteArray? = readKey(thumbnailKey(attachmentId))
+
+    override suspend fun writeThumbnail(attachmentId: String, bytes: ByteArray) = writeKey(thumbnailKey(attachmentId), bytes)
+
+    override suspend fun writeBytes(fileName: String, bytes: ByteArray): String {
+        val key = "${IdGenerator.newId()}_$fileName"
+        writeKey(key, bytes)
+        return key
+    }
+
+    private fun thumbnailKey(attachmentId: String) = "thumb:$attachmentId"
+
     @OptIn(ExperimentalEncodingApi::class)
-    override suspend fun readBytes(localPath: String): ByteArray? {
+    private suspend fun readKey(localPath: String): ByteArray? {
         val db = dbDeferred.await()
         val base64 = suspendCancellableCoroutine { continuation ->
             val store = jsObjectStore(jsTransaction(db, STORE_NAME, "readonly"), STORE_NAME)
@@ -73,8 +87,7 @@ class WasmJsAttachmentFileStore : AttachmentFileStore {
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    override suspend fun writeBytes(fileName: String, bytes: ByteArray): String {
-        val key = "${IdGenerator.newId()}_$fileName"
+    private suspend fun writeKey(key: String, bytes: ByteArray) {
         val db = dbDeferred.await()
         val base64 = Base64.encode(bytes)
         suspendCancellableCoroutine<Unit> { continuation ->
@@ -83,6 +96,5 @@ class WasmJsAttachmentFileStore : AttachmentFileStore {
             request.onsuccess = { continuation.resume(Unit) }
             request.onerror = { continuation.resumeWithException(IllegalStateException("Failed to write attachment bytes")) }
         }
-        return key
     }
 }

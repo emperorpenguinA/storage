@@ -47,6 +47,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val authState by authClient.authState.collectAsState()
     val driveSettings by container.driveSettingsRepository.observeSettings().collectAsState(initial = DriveAccountSettings.EMPTY)
+    val syncStatus by container.syncCoordinator.status.collectAsState()
 
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -69,7 +70,7 @@ fun SettingsScreen(
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text("Google Drive バックアップ", style = MaterialTheme.typography.titleMedium)
+            Text("Google Drive 同期", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
 
             if (authState.isSignedIn) {
@@ -79,48 +80,26 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
 
+                Text("自動同期: オン（編集を終えたときと、5分ごとに同期します）")
+                Spacer(Modifier.height(4.dp))
+                when {
+                    syncStatus.isSyncing -> Text("同期中…")
+                    syncStatus.lastError != null -> Text("前回の同期に失敗しました: ${syncStatus.lastError}", color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(12.dp))
+
                 Button(
                     onClick = {
                         scope.launch {
-                            busy = true
                             statusMessage = null
-                            try {
-                                val result = container.syncService.backupNow()
-                                statusMessage = if (result.isSuccess) "バックアップが完了しました" else "バックアップに失敗しました: ${result.exceptionOrNull()?.message}"
-                            } finally {
-                                busy = false
-                            }
+                            val result = container.syncCoordinator.syncNow()
+                            statusMessage = if (result.isSuccess) "同期しました" else null
                         }
                     },
-                    enabled = !busy,
+                    enabled = !busy && !syncStatus.isSyncing,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("今すぐバックアップ")
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            statusMessage = null
-                            try {
-                                val result = container.syncService.restoreLatestBackup()
-                                statusMessage = when {
-                                    result.isFailure -> "復元に失敗しました: ${result.exceptionOrNull()?.message}"
-                                    result.getOrNull() == true -> "バックアップから復元しました"
-                                    else -> "Drive にバックアップが見つかりませんでした"
-                                }
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Drive から復元")
+                    Text("今すぐ同期")
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -133,7 +112,7 @@ fun SettingsScreen(
                     Text("Google アカウントを切断")
                 }
             } else {
-                Text("写真やバックアップの保存先として Google Drive を接続できます。")
+                Text("Google Drive を接続すると、スマホと Web で同じデータを自動で同期できます。")
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = {
