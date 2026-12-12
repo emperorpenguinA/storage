@@ -1,0 +1,8 @@
+ALTER TABLE Attachment ADD COLUMN thumbnailDriveFileId TEXT;
+
+CREATE TABLE Tombstone (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    deletedAt INTEGER NOT NULL,
+    PRIMARY KEY(kind, id)
+);

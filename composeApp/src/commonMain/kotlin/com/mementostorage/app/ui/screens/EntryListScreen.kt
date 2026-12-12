@@ -24,7 +24,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +43,7 @@ import com.mementostorage.app.ui.components.SortDirection
 import com.mementostorage.app.ui.components.SortMenuButton
 import com.mementostorage.app.ui.components.SortSpec
 import com.mementostorage.app.ui.components.sortedBySpec
+import kotlinx.coroutines.flow.map
 
 private const val PRIMARY_SORT_ID = "primary"
 private const val UPDATED_SORT_ID = "updated"
@@ -95,8 +95,10 @@ fun EntryListScreen(
     onOpenEntry: (String) -> Unit,
     onCreateEntry: () -> Unit,
 ) {
-    var library by remember { mutableStateOf<Library?>(null) }
-    LaunchedEffect(libraryId) { library = container.libraryRepository.getLibrary(libraryId) }
+    // Observed rather than read once, so field changes (made here or pulled in by a sync) show up.
+    val library by remember(libraryId) {
+        container.libraryRepository.observeLibraries().map { libraries -> libraries.firstOrNull { it.id == libraryId } }
+    }.collectAsState(initial = null)
 
     val entries by container.entryRepository.observeEntries(libraryId).collectAsState(initial = emptyList())
     var query by remember { mutableStateOf("") }

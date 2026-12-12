@@ -9,23 +9,33 @@ import com.mementostorage.app.domain.repository.AttachmentRepository
 import com.mementostorage.app.domain.repository.DriveSettingsRepository
 import com.mementostorage.app.domain.repository.EntryRepository
 import com.mementostorage.app.domain.repository.LibraryRepository
+import com.mementostorage.app.domain.repository.TombstoneRepository
 import com.mementostorage.app.util.nowEpochMillis
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 
 private const val BACKUP_FILE_NAME = "backup.json"
 
+// Generating a thumbnail means decoding the full-size photo, which on the web runs on the
+// page's only thread; spreading a large backlog over several syncs keeps the UI responsive.
+private const val MAX_THUMBNAILS_PER_SYNC = 20
+
+/** Shrinks a full-size photo into the small JPEG that list screens show. Null if it can't. */
+fun interface ThumbnailEncoder {
+    fun encode(imageBytes: ByteArray): ByteArray?
+}
+
 /**
- * Backs up the local database (libraries/fields/entries/attachment metadata, as one JSON
- * document) and any not-yet-uploaded attachment bytes to the app's own Drive folder (see
- * [DriveApiClient.ensureAppFolder]), and can pull that same snapshot back down onto a new
- * device.
+ * Keeps this device and the app's Drive folder (see [DriveApiClient.ensureAppFolder]) in step.
  *
- * This is a manual, whole-snapshot sync (no per-field conflict resolution): the side that
- * backs up last wins for any library/entry both sides touched. That is enough for "my data
- * follows me between one phone and the web app", which is what was asked for; a real
- * two-way merge would be a substantial follow-up.
+ * Drive holds one `backup.json` with every library, field, entry and attachment record, plus
+ * the photo files and their thumbnails. [syncNow] merges that file with this device's data
+ * record by record (see [SyncMerge]), applies the result here, and writes it back, so a phone
+ * and the web app that both sync end up with the same data and neither side's edits are lost.
  */
 class SyncService(
     private val driveApiClient: DriveApiClient,
@@ -33,61 +43,50 @@ class SyncService(
     private val libraryRepository: LibraryRepository,
     private val entryRepository: EntryRepository,
     private val attachmentRepository: AttachmentRepository,
+    private val tombstoneRepository: TombstoneRepository,
     private val driveSettingsRepository: DriveSettingsRepository,
+    private val thumbnailEncoder: ThumbnailEncoder? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun backupNow(): Result<Unit> = runCatching {
+    suspend fun syncNow(): Result<Unit> = runCatching {
         val folderId = driveApiClient.ensureAppFolder()
 
-        // Upload any not-yet-synced attachment bytes and record their driveFileId *before*
-        // building the snapshot below -- this used to run after backup.json was already
-        // uploaded, so backup.json always described these attachments with driveFileId still
-        // null. Restoring that backup elsewhere then had nothing to download the photo from,
-        // even though the photo itself had, in fact, made it to Drive.
-        attachmentRepository.getPendingAttachments().forEach { attachment ->
-            val bytes = fileStore.readBytes(attachment.localPath)
-            if (bytes != null) {
-                val uploaded = driveApiClient.uploadBytes(folderId, attachment.fileName, attachment.mimeType, bytes)
-                attachmentRepository.markSynced(attachment.id, uploaded.id)
-            }
+        // Photos go up first so the backup.json written below already knows their Drive ids;
+        // otherwise other devices would have nothing to download them from.
+        uploadPendingAttachments(folderId)
+        uploadMissingThumbnails(folderId)
+
+        val backupFile = driveApiClient.findFileByName(folderId, BACKUP_FILE_NAME)
+        val remote = backupFile
+            ?.let { json.decodeFromString(AppDataSnapshot.serializer(), driveApiClient.downloadText(it.id)) }
+            ?: AppDataSnapshot.EMPTY
+        val local = readLocalSnapshot()
+        val merged = SyncMerge.merge(local, remote)
+        applyToLocal(local, merged)
+
+        val upload = SyncMerge.forUpload(merged)
+        if (backupFile == null || upload != SyncMerge.forUpload(remote)) {
+            driveApiClient.uploadText(
+                parentId = folderId,
+                fileName = BACKUP_FILE_NAME,
+                mimeType = "application/json",
+                content = json.encodeToString(AppDataSnapshot.serializer(), upload),
+                existingFileId = backupFile?.id,
+            )
         }
-
-        val libraries = libraryRepository.observeLibraries().first()
-        val entries = entryRepository.getAllEntries(libraries.map { it.id })
-
-        val snapshot = AppDataSnapshot(
-            libraries = libraries.map { it.toDto() },
-            fields = libraries.flatMap { it.fields }.map { it.toDto() },
-            entries = entries.map { it.toDto() },
-            attachments = entries.flatMap { it.attachments }.map { it.toDto() },
-        )
-
-        val existingBackup = driveApiClient.findFileByName(folderId, BACKUP_FILE_NAME)
-        driveApiClient.uploadText(
-            parentId = folderId,
-            fileName = BACKUP_FILE_NAME,
-            mimeType = "application/json",
-            content = json.encodeToString(AppDataSnapshot.serializer(), snapshot),
-            existingFileId = existingBackup?.id,
-        )
 
         val currentSettings = driveSettingsRepository.observeSettings().first()
         driveSettingsRepository.save(currentSettings.copy(rootFolderId = folderId, lastSyncAt = nowEpochMillis()))
     }
 
     /**
-     * Returns [attachment]'s bytes, downloading them from Drive and caching the result locally
-     * (updating [AttachmentRepository]'s stored `localPath`) if they aren't available on this
-     * device yet — the normal case right after [restoreLatestBackup], since only the metadata
-     * row is restored eagerly. Returns null if there's nothing to download from yet (no
-     * `driveFileId`, e.g. mid-upload) or every download attempt fails (not signed in, offline,
-     * repeatedly rate-limited, ...).
+     * Returns [attachment]'s full-size bytes, downloading them from Drive and caching them
+     * locally (updating the stored `localPath`) if this device doesn't have them yet — the
+     * normal case for a photo added on another device. Returns null if there's nothing to
+     * download from yet (no `driveFileId`) or every download attempt fails.
      *
-     * Set [forceRedownload] to skip the local cache and re-fetch from Drive even if a local
-     * copy exists — used to self-heal a copy that was cached before a download-error-checking
-     * bug was fixed (see [com.mementostorage.app.drive.DriveApiClient.downloadBytes]) and so
-     * never decodes as an image.
+     * Set [forceRedownload] to skip the local copy, e.g. when it turned out not to decode.
      */
     suspend fun ensureAttachmentBytes(attachment: EntryAttachment, forceRedownload: Boolean = false): ByteArray? {
         if (!forceRedownload) {
@@ -96,8 +95,119 @@ class SyncService(
         val driveFileId = attachment.driveFileId ?: return null
         val bytes = downloadWithRetries(driveFileId) ?: return null
         val newLocalPath = fileStore.writeBytes(attachment.fileName, bytes)
-        attachmentRepository.upsertAttachment(attachment.copy(localPath = newLocalPath))
+        val current = attachmentRepository.getAttachment(attachment.id) ?: attachment
+        attachmentRepository.upsertAttachment(current.copy(localPath = newLocalPath))
         return bytes
+    }
+
+    /**
+     * Returns small preview bytes for list rows and field previews, avoiding the full-size
+     * download where possible: the locally cached thumbnail, else one made from the local
+     * original, else the thumbnail on Drive, and only as a last resort the full-size photo.
+     */
+    suspend fun ensurePreviewBytes(attachment: EntryAttachment, forceRedownload: Boolean = false): ByteArray? {
+        if (!forceRedownload) {
+            fileStore.readThumbnail(attachment.id)?.let { return it }
+            fileStore.readBytes(attachment.localPath)?.let { original ->
+                return makeThumbnail(original)?.also { fileStore.writeThumbnail(attachment.id, it) } ?: original
+            }
+        }
+        attachment.thumbnailDriveFileId?.let { thumbnailId ->
+            downloadWithRetries(thumbnailId)?.let { thumbnail ->
+                fileStore.writeThumbnail(attachment.id, thumbnail)
+                return thumbnail
+            }
+        }
+        return ensureAttachmentBytes(attachment, forceRedownload)
+    }
+
+    private suspend fun makeThumbnail(original: ByteArray): ByteArray? {
+        val encoder = thumbnailEncoder ?: return null
+        return withContext(Dispatchers.Default) { encoder.encode(original) }
+    }
+
+    private suspend fun uploadPendingAttachments(folderId: String) {
+        attachmentRepository.getPendingAttachments().forEach { attachment ->
+            val bytes = fileStore.readBytes(attachment.localPath)
+            if (bytes != null) {
+                val uploaded = driveApiClient.uploadBytes(folderId, attachment.fileName, attachment.mimeType, bytes)
+                attachmentRepository.markSynced(attachment.id, uploaded.id)
+            }
+        }
+    }
+
+    /**
+     * Gives already-uploaded photos a thumbnail on Drive, using whatever full-size originals
+     * this device has. Photos this device has never downloaded are left to a device that has.
+     */
+    private suspend fun uploadMissingThumbnails(folderId: String) {
+        if (thumbnailEncoder == null) return
+        val libraryIds = libraryRepository.observeLibraries().first().map { it.id }
+        val candidates = entryRepository.getAllEntries(libraryIds)
+            .flatMap { it.attachments }
+            .filter { it.driveFileId != null && it.thumbnailDriveFileId == null }
+
+        var uploadedCount = 0
+        for (attachment in candidates) {
+            if (uploadedCount >= MAX_THUMBNAILS_PER_SYNC) break
+            val thumbnail = fileStore.readThumbnail(attachment.id)
+                ?: fileStore.readBytes(attachment.localPath)
+                    ?.let { makeThumbnail(it) }
+                    ?.also { fileStore.writeThumbnail(attachment.id, it) }
+                ?: continue
+            val uploaded = driveApiClient.uploadBytes(folderId, "thumb_${attachment.id}.jpg", "image/jpeg", thumbnail)
+            val current = attachmentRepository.getAttachment(attachment.id) ?: attachment
+            attachmentRepository.upsertAttachment(current.copy(thumbnailDriveFileId = uploaded.id))
+            uploadedCount++
+            yield()
+        }
+    }
+
+    private suspend fun readLocalSnapshot(): AppDataSnapshot {
+        val libraries = libraryRepository.observeLibraries().first()
+        val entries = entryRepository.getAllEntries(libraries.map { it.id })
+        return AppDataSnapshot(
+            libraries = libraries.map { it.toDto() },
+            fields = libraries.flatMap { it.fields }.map { it.toDto() },
+            entries = entries.map { it.toDto() },
+            attachments = entries.flatMap { it.attachments }.map { it.toDto() },
+            tombstones = tombstoneRepository.getAll().map { it.toDto() },
+        )
+    }
+
+    /** Writes only what [merged] actually changed, so an idle sync touches nothing locally. */
+    private suspend fun applyToLocal(local: AppDataSnapshot, merged: AppDataSnapshot) {
+        val localLibraries = local.libraries.associateBy { it.id }
+        val localFieldsByLibrary = local.fields.groupBy { it.libraryId }
+        val mergedFieldsByLibrary = merged.fields.groupBy { it.libraryId }
+        merged.libraries.forEach { library ->
+            val mergedFields = mergedFieldsByLibrary[library.id].orEmpty().sortedBy { it.position }
+            val localFields = localFieldsByLibrary[library.id].orEmpty().sortedBy { it.position }
+            if (localLibraries[library.id] != library || localFields != mergedFields) {
+                libraryRepository.upsertLibrary(library.toDomain(mergedFields.map { it.toDomain() }))
+            }
+        }
+
+        val localEntries = local.entries.associateBy { it.id }
+        merged.entries.forEach { entry ->
+            if (localEntries[entry.id] != entry) entryRepository.upsertEntry(entry.toDomain(emptyList()))
+        }
+
+        val localAttachments = local.attachments.associateBy { it.id }
+        merged.attachments.forEach { attachment ->
+            if (localAttachments[attachment.id] != attachment) attachmentRepository.upsertAttachment(attachment.toDomain())
+        }
+
+        val mergedAttachmentIds = merged.attachments.map { it.id }.toSet()
+        val mergedEntryIds = merged.entries.map { it.id }.toSet()
+        val mergedLibraryIds = merged.libraries.map { it.id }.toSet()
+        local.attachments.filterNot { it.id in mergedAttachmentIds }.forEach { attachmentRepository.deleteAttachment(it.id) }
+        local.entries.filterNot { it.id in mergedEntryIds }.forEach { entryRepository.deleteEntry(it.id) }
+        local.libraries.filterNot { it.id in mergedLibraryIds }.forEach { libraryRepository.deleteLibrary(it.id) }
+
+        // The deletes above record fresh tombstones stamped "now"; put back the merged set
+        // so every deletion keeps the time it originally happened.
+        tombstoneRepository.replaceAll(merged.tombstones.map { it.toDomain() })
     }
 
     /**
@@ -112,35 +222,5 @@ class SyncService(
             if (attempt < attempts - 1) delay(500L * (attempt + 1))
         }
         return null
-    }
-
-    /**
-     * Pulls the latest backup down and upserts it into local storage. Attachment binary
-     * content is not re-downloaded eagerly here — only the metadata row (including the
-     * driveFileId) is restored; [ensureAttachmentBytes] fetches the actual bytes the first
-     * time a restored photo is actually shown.
-     */
-    suspend fun restoreLatestBackup(): Result<Boolean> = runCatching {
-        val folderId = driveApiClient.ensureAppFolder()
-        val backupFile = driveApiClient.findFileByName(folderId, BACKUP_FILE_NAME) ?: return@runCatching false
-
-        val snapshot = json.decodeFromString(AppDataSnapshot.serializer(), driveApiClient.downloadText(backupFile.id))
-        val fieldsByLibrary = snapshot.fields.groupBy { it.libraryId }
-
-        snapshot.libraries.forEach { libraryDto ->
-            libraryRepository.upsertLibrary(
-                libraryDto.toDomain(fieldsByLibrary[libraryDto.id].orEmpty().map { it.toDomain() }),
-            )
-        }
-        snapshot.entries.forEach { entryDto ->
-            entryRepository.upsertEntry(entryDto.toDomain(emptyList()))
-        }
-        snapshot.attachments.forEach { attachmentDto ->
-            attachmentRepository.upsertAttachment(attachmentDto.toDomain())
-        }
-
-        val currentSettings = driveSettingsRepository.observeSettings().first()
-        driveSettingsRepository.save(currentSettings.copy(rootFolderId = folderId, lastSyncAt = nowEpochMillis()))
-        true
     }
 }

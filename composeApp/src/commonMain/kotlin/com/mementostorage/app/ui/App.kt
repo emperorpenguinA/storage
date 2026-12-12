@@ -3,6 +3,8 @@ package com.mementostorage.app.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +29,12 @@ fun App() {
         Surface(modifier = Modifier) {
             val authClient = rememberGoogleAuthClient()
             val container = rememberAppContainer(authClient)
+            val authState by authClient.authState.collectAsState()
+
+            // Keeps this device and Drive in step for as long as the user stays signed in.
+            LaunchedEffect(authState.isSignedIn) {
+                if (authState.isSignedIn) container.syncCoordinator.runAutoSync()
+            }
 
             // A web sign-in redirect reloads the whole page, wiping this in-memory back stack —
             // resumedFromSignInRedirect lets us land back on Settings instead of silently
@@ -44,7 +52,12 @@ fun App() {
                 backStack = backStack + screen
             }
             fun pop() {
-                if (backStack.size > 1) backStack = backStack.dropLast(1)
+                if (backStack.size <= 1) return
+                val leaving = backStack.last()
+                backStack = backStack.dropLast(1)
+                if (leaving is Screen.EntryEditor || leaving is Screen.LibraryEditor) {
+                    container.syncCoordinator.requestSync()
+                }
             }
 
             when (val screen = backStack.last()) {

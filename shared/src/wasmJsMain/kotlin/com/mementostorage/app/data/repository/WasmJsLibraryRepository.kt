@@ -7,6 +7,7 @@ import com.mementostorage.app.data.snapshot.toDomain
 import com.mementostorage.app.data.snapshot.toDto
 import com.mementostorage.app.domain.model.Library
 import com.mementostorage.app.domain.model.LibraryField
+import com.mementostorage.app.domain.model.TombstoneKind
 import com.mementostorage.app.domain.repository.LibraryRepository
 import com.mementostorage.app.util.IdGenerator
 import com.mementostorage.app.util.nowEpochMillis
@@ -82,6 +83,7 @@ class WasmJsLibraryRepository(private val store: WasmJsLocalStore) : LibraryRepo
                 fields = snapshot.fields.filterNot { it.libraryId == id },
                 entries = snapshot.entries.filterNot { it.libraryId == id },
                 attachments = snapshot.attachments.filterNot { it.entryId in entryIds },
+                tombstones = snapshot.tombstones.withTombstone(TombstoneKind.LIBRARY, id),
             )
         }
     }

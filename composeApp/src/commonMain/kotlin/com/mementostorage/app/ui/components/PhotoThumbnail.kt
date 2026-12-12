@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,19 +38,20 @@ import com.mementostorage.app.domain.model.EntryAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val FULL_SCREEN_MAX_PX = 1600
+
 /**
- * A small square preview of a PHOTO field's attachment, loading and decoding its bytes lazily.
- * Shows a placeholder icon while loading or on decode failure. If the bytes aren't available
- * locally yet (e.g. a restored-from-backup attachment whose content was never re-downloaded),
- * [com.mementostorage.app.drive.SyncService.ensureAttachmentBytes] fetches and caches them from
- * Drive on first display.
+ * A small square preview of a PHOTO field's attachment. It loads the small thumbnail (see
+ * [com.mementostorage.app.drive.SyncService.ensurePreviewBytes]) rather than the full-size
+ * photo, and shows a placeholder icon while loading or if nothing can be shown.
  *
  * [enlargeOnClick] and [enlargeOnLongClick] each open the photo full-screen in a dialog (tap
  * the dialog's background or its close button to dismiss) on a plain tap or a long-press,
- * respectively. [onClick] fires on a plain tap alongside (or instead of, if [enlargeOnClick] is
- * left off) enlarging — pass the list row's own "open this record" callback there so a list
- * thumbnail keeps tapping-opens-the-record behavior while a long-press enlarges it instead of
- * the two gestures fighting over which element owns the touch.
+ * respectively; only then is the full-size photo fetched. [onClick] fires on a plain tap
+ * alongside (or instead of, if [enlargeOnClick] is left off) enlarging — pass the list row's
+ * own "open this record" callback there so a list thumbnail keeps tapping-opens-the-record
+ * behavior while a long-press enlarges it instead of the two gestures fighting over which
+ * element owns the touch.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -62,51 +64,25 @@ fun PhotoThumbnail(
     enlargeOnLongClick: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    var bitmap by remember(attachment?.id) { mutableStateOf<ImageBitmap?>(null) }
+    var preview by remember(attachment?.id) { mutableStateOf<ImageBitmap?>(null) }
     var showFullScreen by remember { mutableStateOf(false) }
     val density = LocalDensity.current
-    val canEnlarge = enlargeOnClick || enlargeOnLongClick
-
-    // A little more than the on-screen size covers higher-density screens without decoding at
-    // full camera resolution just to shrink it back down; the enlarge dialog gets a generous
-    // cap of its own since it's meant to show real detail, not just a small preview.
-    val maxDimensionPx = remember(size, canEnlarge, density) {
-        val thumbnailPx = with(density) { (size.toPx() * 3).toInt() }.coerceAtLeast(96)
-        if (canEnlarge) maxOf(thumbnailPx, 1600) else thumbnailPx
+    val previewPx = remember(size, density) {
+        with(density) { (size.toPx() * 2).toInt() }.coerceIn(96, THUMBNAIL_MAX_PX)
     }
 
-    LaunchedEffect(attachment?.id, attachment?.localPath, maxDimensionPx) {
+    LaunchedEffect(attachment?.id, attachment?.localPath, attachment?.thumbnailDriveFileId, attachment?.driveFileId, previewPx) {
         val currentAttachment = attachment
         if (currentAttachment == null) {
-            bitmap = null
+            preview = null
             return@LaunchedEffect
         }
-        val cached = container.imageBitmapCache.get(currentAttachment.id, maxDimensionPx)
-        if (cached != null) {
-            bitmap = cached
-            return@LaunchedEffect
-        }
-        // Decoding (and, on Android, the EXIF rotation fix-up) is CPU-bound work that would
-        // otherwise run on the LaunchedEffect's default (main) dispatcher and visibly stall
-        // scrolling as rows re-enter the LazyColumn's composed window.
-        suspend fun decode(bytes: ByteArray) = withContext(Dispatchers.Default) { decodeImageBitmapOrNull(bytes, maxDimensionPx) }
-
-        val firstBytes = container.syncService.ensureAttachmentBytes(currentAttachment)
-        var decoded = firstBytes?.let { decode(it) }
-        if (decoded == null && firstBytes != null) {
-            // We did get bytes but they failed to decode as an image -- most likely a stale
-            // local copy of a Drive error response that was mistakenly cached as if it were the
-            // real file before downloadBytes() started checking the response status. Re-fetch
-            // once from Drive instead of leaving the thumbnail permanently blank.
-            decoded = container.syncService.ensureAttachmentBytes(currentAttachment, forceRedownload = true)?.let { decode(it) }
-        }
-        if (decoded != null) {
-            container.imageBitmapCache.put(currentAttachment.id, maxDimensionPx, decoded)
-        }
-        bitmap = decoded
+        preview = container.imageBitmapCache.get(currentAttachment.id, previewPx)
+            ?: loadBitmap(previewPx) { force -> container.syncService.ensurePreviewBytes(currentAttachment, force) }
+                ?.also { container.imageBitmapCache.put(currentAttachment.id, previewPx, it) }
     }
 
-    val decoded = bitmap
+    val decoded = preview
     Box(
         modifier = modifier
             .size(size)
@@ -142,28 +118,56 @@ fun PhotoThumbnail(
         }
     }
 
-    if (showFullScreen && decoded != null) {
-        Dialog(onDismissRequest = { showFullScreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.9f))
-                    .clickable { showFullScreen = false },
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    bitmap = decoded,
-                    contentDescription = attachment?.fileName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                IconButton(
-                    onClick = { showFullScreen = false },
-                    modifier = Modifier.align(Alignment.TopEnd),
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "閉じる", tint = Color.White)
-                }
+    if (showFullScreen && decoded != null && attachment != null) {
+        FullScreenPhotoDialog(container, attachment, preview = decoded, onDismiss = { showFullScreen = false })
+    }
+}
+
+/** Shows [preview] stretched right away, then swaps in the full-size photo once it has loaded. */
+@Composable
+private fun FullScreenPhotoDialog(container: AppContainer, attachment: EntryAttachment, preview: ImageBitmap, onDismiss: () -> Unit) {
+    var full by remember(attachment.id) { mutableStateOf(container.imageBitmapCache.get(attachment.id, FULL_SCREEN_MAX_PX)) }
+    var loading by remember(attachment.id) { mutableStateOf(full == null) }
+    LaunchedEffect(attachment.id) {
+        if (full != null) return@LaunchedEffect
+        full = loadBitmap(FULL_SCREEN_MAX_PX) { force -> container.syncService.ensureAttachmentBytes(attachment, force) }
+            ?.also { container.imageBitmapCache.put(attachment.id, FULL_SCREEN_MAX_PX, it) }
+        loading = false
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.9f))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = full ?: preview,
+                contentDescription = attachment.fileName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (loading) {
+                CircularProgressIndicator(color = Color.White)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopEnd)) {
+                Icon(Icons.Default.Close, contentDescription = "閉じる", tint = Color.White)
             }
         }
     }
+}
+
+/**
+ * Fetches bytes with [fetch] and decodes them off the main thread. If bytes arrive but don't
+ * decode (e.g. a stale, corrupt local copy), it fetches once more bypassing local copies.
+ */
+private suspend fun loadBitmap(
+    maxDimensionPx: Int,
+    fetch: suspend (forceRedownload: Boolean) -> ByteArray?,
+): ImageBitmap? {
+    suspend fun decode(bytes: ByteArray) = withContext(Dispatchers.Default) { decodeImageBitmapOrNull(bytes, maxDimensionPx) }
+    val firstBytes = fetch(false) ?: return null
+    return decode(firstBytes) ?: fetch(true)?.let { decode(it) }
 }

@@ -1,0 +1,17 @@
+CREATE TABLE Tombstone (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    deletedAt INTEGER NOT NULL,
+    PRIMARY KEY(kind, id)
+);
+
+selectAllTombstones:
+SELECT * FROM Tombstone;
+
+upsertTombstone:
+INSERT INTO Tombstone(kind, id, deletedAt)
+VALUES (?, ?, ?)
+ON CONFLICT(kind, id) DO UPDATE SET deletedAt = excluded.deletedAt;
+
+deleteAllTombstones:
+DELETE FROM Tombstone;

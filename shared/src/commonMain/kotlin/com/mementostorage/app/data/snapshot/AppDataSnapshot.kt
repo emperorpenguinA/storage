@@ -7,6 +7,8 @@ import com.mementostorage.app.domain.model.FieldType
 import com.mementostorage.app.domain.model.Library
 import com.mementostorage.app.domain.model.LibraryField
 import com.mementostorage.app.domain.model.SyncState
+import com.mementostorage.app.domain.model.Tombstone
+import com.mementostorage.app.domain.model.TombstoneKind
 import kotlinx.serialization.Serializable
 
 /**
@@ -24,6 +26,7 @@ data class AppDataSnapshot(
     val entries: List<EntryDto> = emptyList(),
     val attachments: List<AttachmentDto> = emptyList(),
     val driveSettings: DriveSettingsDto? = null,
+    val tombstones: List<TombstoneDto> = emptyList(),
 ) {
     companion object {
         val EMPTY = AppDataSnapshot()
@@ -71,6 +74,15 @@ data class AttachmentDto(
     val driveFileId: String?,
     val syncState: String,
     val createdAt: Long,
+    val thumbnailDriveFileId: String? = null,
+)
+
+/** Records that a record was deleted, so a sync can't resurrect it from another device's copy. */
+@Serializable
+data class TombstoneDto(
+    val kind: String,
+    val id: String,
+    val deletedAt: Long,
 )
 
 @Serializable
@@ -146,6 +158,7 @@ fun AttachmentDto.toDomain(): EntryAttachment = EntryAttachment(
     driveFileId = driveFileId,
     syncState = SyncState.fromStorageName(syncState),
     createdAt = createdAt,
+    thumbnailDriveFileId = thumbnailDriveFileId,
 )
 
 fun EntryAttachment.toDto(): AttachmentDto = AttachmentDto(
@@ -158,6 +171,7 @@ fun EntryAttachment.toDto(): AttachmentDto = AttachmentDto(
     driveFileId = driveFileId,
     syncState = syncState.name,
     createdAt = createdAt,
+    thumbnailDriveFileId = thumbnailDriveFileId,
 )
 
 fun DriveSettingsDto.toDomain(): DriveAccountSettings = DriveAccountSettings(
@@ -171,3 +185,7 @@ fun DriveAccountSettings.toDto(): DriveSettingsDto = DriveSettingsDto(
     rootFolderId = rootFolderId,
     lastSyncAt = lastSyncAt,
 )
+
+fun TombstoneDto.toDomain(): Tombstone = Tombstone(TombstoneKind.fromStorageName(kind), id, deletedAt)
+
+fun Tombstone.toDto(): TombstoneDto = TombstoneDto(kind.name, id, deletedAt)

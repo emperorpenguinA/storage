@@ -77,6 +77,7 @@ class WasmJsAttachmentRepository(private val store: WasmJsLocalStore) : Attachme
             driveFileId = attachment.driveFileId,
             syncState = attachment.syncState.name,
             createdAt = attachment.createdAt,
+            thumbnailDriveFileId = attachment.thumbnailDriveFileId,
         )
         store.update { snapshot -> snapshot.copy(attachments = snapshot.attachments.filterNot { it.id == attachment.id } + dto) }
     }

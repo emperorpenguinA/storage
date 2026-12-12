@@ -21,4 +21,18 @@ class AndroidAttachmentFileStore(private val context: Context) : AttachmentFileS
         file.writeBytes(bytes)
         file.absolutePath
     }
+
+    override suspend fun readThumbnail(attachmentId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val file = thumbnailFile(attachmentId)
+        if (file.exists()) file.readBytes() else null
+    }
+
+    override suspend fun writeThumbnail(attachmentId: String, bytes: ByteArray) {
+        withContext(Dispatchers.IO) { thumbnailFile(attachmentId).writeBytes(bytes) }
+    }
+
+    private fun thumbnailFile(attachmentId: String): File {
+        val thumbnailDirectory = File(context.filesDir, "thumbnails").apply { mkdirs() }
+        return File(thumbnailDirectory, "${attachmentId.filter { it.isLetterOrDigit() || it == '-' }}.jpg")
+    }
 }

@@ -8,6 +8,7 @@ CREATE TABLE Attachment (
     driveFileId TEXT,
     syncState TEXT NOT NULL DEFAULT 'PENDING',
     createdAt INTEGER NOT NULL,
+    thumbnailDriveFileId TEXT,
     FOREIGN KEY(entryId) REFERENCES Entry(id) ON DELETE CASCADE
 );
 
@@ -32,8 +33,8 @@ selectPendingAttachments:
 SELECT * FROM Attachment WHERE syncState != 'SYNCED';
 
 insertAttachment:
-INSERT INTO Attachment(id, entryId, fieldId, fileName, localPath, mimeType, driveFileId, syncState, createdAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO Attachment(id, entryId, fieldId, fileName, localPath, mimeType, driveFileId, syncState, createdAt, thumbnailDriveFileId)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updateAttachmentSync:
 UPDATE Attachment
@@ -44,11 +45,12 @@ deleteAttachmentById:
 DELETE FROM Attachment WHERE id = ?;
 
 upsertAttachment:
-INSERT INTO Attachment(id, entryId, fieldId, fileName, localPath, mimeType, driveFileId, syncState, createdAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO Attachment(id, entryId, fieldId, fileName, localPath, mimeType, driveFileId, syncState, createdAt, thumbnailDriveFileId)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     fileName = excluded.fileName,
     localPath = excluded.localPath,
     mimeType = excluded.mimeType,
     driveFileId = excluded.driveFileId,
-    syncState = excluded.syncState;
+    syncState = excluded.syncState,
+    thumbnailDriveFileId = excluded.thumbnailDriveFileId;

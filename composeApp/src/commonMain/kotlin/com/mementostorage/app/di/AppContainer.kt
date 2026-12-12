@@ -7,6 +7,7 @@ import com.mementostorage.app.domain.repository.AttachmentRepository
 import com.mementostorage.app.domain.repository.DriveSettingsRepository
 import com.mementostorage.app.domain.repository.EntryRepository
 import com.mementostorage.app.domain.repository.LibraryRepository
+import com.mementostorage.app.drive.SyncCoordinator
 import com.mementostorage.app.drive.SyncService
 import com.mementostorage.app.ui.components.ImageBitmapCache
 
@@ -18,6 +19,7 @@ class AppContainer(
     val driveSettingsRepository: DriveSettingsRepository,
     val attachmentFileStore: AttachmentFileStore,
     val syncService: SyncService,
+    val syncCoordinator: SyncCoordinator = SyncCoordinator(syncService),
     val imageBitmapCache: ImageBitmapCache = ImageBitmapCache(),
 )
 

@@ -7,16 +7,41 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 actual fun decodeImageBitmapOrNull(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap? = runCatching {
+    decodeUprightBitmap(bytes, maxDimensionPx)?.asImageBitmap()
+}.getOrNull()
+
+actual fun encodeThumbnailJpegOrNull(bytes: ByteArray, maxDimensionPx: Int): ByteArray? = runCatching {
+    val decoded = decodeUprightBitmap(bytes, maxDimensionPx) ?: return@runCatching null
+    // inSampleSize only halves, so the decode can still be up to twice the target size.
+    val scale = maxDimensionPx.toFloat() / maxOf(decoded.width, decoded.height)
+    val thumbnail = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            decoded,
+            (decoded.width * scale).toInt().coerceAtLeast(1),
+            (decoded.height * scale).toInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        decoded
+    }
+    ByteArrayOutputStream().use { output ->
+        thumbnail.compress(Bitmap.CompressFormat.JPEG, 80, output)
+        output.toByteArray()
+    }
+}.getOrNull()
+
+private fun decodeUprightBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val options = BitmapFactory.Options().apply {
         inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
     }
-    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
-    bitmap.rotatedForExifOrientation(bytes).asImageBitmap()
-}.getOrNull()
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    return bitmap.rotatedForExifOrientation(bytes)
+}
 
 /**
  * Halves the decode resolution as many times as possible while staying at or above

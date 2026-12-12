@@ -8,6 +8,7 @@ import com.mementostorage.app.db.Entry as EntryRow
 import com.mementostorage.app.domain.model.Entry
 import com.mementostorage.app.domain.model.EntryAttachment
 import com.mementostorage.app.domain.model.SyncState
+import com.mementostorage.app.domain.model.TombstoneKind
 import com.mementostorage.app.domain.repository.EntryRepository
 import com.mementostorage.app.util.IdGenerator
 import com.mementostorage.app.util.nowEpochMillis
@@ -68,7 +69,10 @@ class AndroidEntryRepository(
 
     override suspend fun deleteEntry(id: String) {
         withContext(ioDispatcher) {
-            database.entryQueries.deleteEntryById(id)
+            database.transaction {
+                database.entryQueries.deleteEntryById(id)
+                database.tombstoneQueries.upsertTombstone(TombstoneKind.ENTRY.name, id, nowEpochMillis())
+            }
         }
     }
 
@@ -112,4 +116,5 @@ private fun AttachmentRow.toDomain(): EntryAttachment = EntryAttachment(
     driveFileId = driveFileId,
     syncState = SyncState.fromStorageName(syncState),
     createdAt = createdAt,
+    thumbnailDriveFileId = thumbnailDriveFileId,
 )

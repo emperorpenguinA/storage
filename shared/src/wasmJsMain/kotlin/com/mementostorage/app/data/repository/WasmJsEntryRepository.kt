@@ -5,6 +5,7 @@ import com.mementostorage.app.data.snapshot.EntryDto
 import com.mementostorage.app.data.snapshot.toDomain
 import com.mementostorage.app.data.snapshot.toDto
 import com.mementostorage.app.domain.model.Entry
+import com.mementostorage.app.domain.model.TombstoneKind
 import com.mementostorage.app.domain.repository.EntryRepository
 import com.mementostorage.app.util.IdGenerator
 import com.mementostorage.app.util.nowEpochMillis
@@ -53,6 +54,7 @@ class WasmJsEntryRepository(private val store: WasmJsLocalStore) : EntryReposito
             snapshot.copy(
                 entries = snapshot.entries.filterNot { it.id == id },
                 attachments = snapshot.attachments.filterNot { it.entryId == id },
+                tombstones = snapshot.tombstones.withTombstone(TombstoneKind.ENTRY, id),
             )
         }
     }
