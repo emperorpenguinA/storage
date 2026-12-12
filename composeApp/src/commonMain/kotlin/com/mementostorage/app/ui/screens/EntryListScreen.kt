@@ -37,6 +37,7 @@ import com.mementostorage.app.domain.model.Entry
 import com.mementostorage.app.domain.model.FieldType
 import com.mementostorage.app.domain.model.Library
 import com.mementostorage.app.domain.model.LibraryField
+import com.mementostorage.app.ui.components.PlatformBackHandler
 import com.mementostorage.app.ui.components.PhotoThumbnail
 import com.mementostorage.app.ui.components.SortCriterion
 import com.mementostorage.app.ui.components.SortDirection
@@ -109,6 +110,8 @@ fun EntryListScreen(
         }
         matching.sortedBySpec(entryComparatorFor(sortSpec, library), sortSpec)
     }
+
+    PlatformBackHandler(onBack = onBack)
 
     Scaffold(
         topBar = {
